@@ -911,6 +911,9 @@
 
             {{-- Right: Duty Status Pill, Control Actions & Navigation --}}
             <div class="cockpit-actions d-flex align-items-center gap-2">
+                <button type="button" class="btn btn-sm btn-danger rounded-pill px-3 py-2 fw-bold" data-bs-toggle="modal" data-bs-target="#driverIncidentModal" {{ !$waybill?->vehicle_id || $isWaybillCompleted ? 'disabled' : '' }}>
+                    <i class="ri-alarm-warning-line me-1"></i> Report Incident
+                </button>
                 {{-- Duty Status Pill --}}
                 <div id="duty-status-badge" class="duty-pill {{ $isWaybillCompleted ? 'completed' : ($planStatus === 'active' ? 'driving' : ($planStatus === 'paused' ? 'paused' : 'stopped')) }}">
                     <span id="duty-status-text">
@@ -1427,6 +1430,9 @@
                     @if($log->notes)
                         <div class="text-dark small mb-1 fw-medium">{{ $log->notes }}</div>
                     @endif
+                    @if($log->location_name)
+                        <div class="text-muted small mb-1"><i class="ri-map-pin-line text-danger me-1"></i>{{ $log->location_name }}</div>
+                    @endif
                     @if($log->latitude && $log->longitude)
                         <div class="text-muted font-monospace" style="font-size: 10px;">
                             <i class="ri-map-pin-line text-primary"></i> GPS: {{ number_format($log->latitude, 4) }}, {{ number_format($log->longitude, 4) }}
@@ -1440,6 +1446,49 @@
                 </div>
             @endforelse
         </div>
+    </div>
+</div>
+
+<div class="modal fade" id="driverIncidentModal" tabindex="-1" aria-labelledby="driverIncidentModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form id="driver-incident-form" class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="driverIncidentModalLabel"><i class="ri-alarm-warning-line text-danger me-2"></i>Report Vehicle Incident</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted">Choose an incident type. Your active vehicle and waybill are attached automatically. The portal uses device GPS when available, then falls back to the vehicle’s last GPS fix.</p>
+                <label class="form-label fw-semibold" for="driver-incident-type">Incident type</label>
+                <select id="driver-incident-type" class="form-select mb-3" required>
+                    <option value="vehicle_bogged_down">Vehicle Bogged Down</option>
+                    <option value="impoundment">Impoundment</option>
+                    <option value="vehicle_breakdown">Vehicle Breakdown</option>
+                    <option value="accident">Accident</option>
+                    <option value="illegal_detention">Illegal Detention</option>
+                </select>
+                <label class="form-label fw-semibold" for="driver-incident-location">Location description</label>
+                <input id="driver-incident-location" class="form-control mb-3" maxlength="255" placeholder="Filled from GPS coordinates; editable">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <span id="driver-incident-coordinates" class="small text-muted">GPS location not captured</span>
+                    <button id="driver-incident-locate" type="button" class="btn btn-sm btn-outline-primary"><i class="ri-map-pin-line me-1"></i>Get GPS</button>
+                </div>
+                <label id="driver-incident-detail-label" class="form-label fw-semibold" for="driver-incident-detail">Ground / road condition</label>
+                <input id="driver-incident-detail" class="form-control mb-3" maxlength="255" placeholder="e.g. soft shoulder, flooded road">
+                <div id="driver-accident-load-wrap" class="mb-3 d-none">
+                    <label class="form-label fw-semibold" for="driver-accident-load">Cargo status</label>
+                    <select id="driver-accident-load" class="form-select"><option value="Loaded">Loaded</option><option value="Unloaded">Unloaded</option></select>
+                </div>
+                <label class="form-label fw-semibold" for="driver-incident-authority">Authority involved <span class="text-muted fw-normal">(if applicable)</span></label>
+                <input id="driver-incident-authority" class="form-control mb-3" maxlength="255" placeholder="Police, road authority, etc.">
+                <label class="form-label fw-semibold" for="driver-incident-description">What happened?</label>
+                <textarea id="driver-incident-description" class="form-control" rows="3" maxlength="5000" placeholder="Add details for the operations team"></textarea>
+                <div id="driver-incident-feedback" class="small mt-3" role="status"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                <button id="driver-incident-submit" type="submit" class="btn btn-danger fw-semibold"><i class="ri-send-plane-fill me-1"></i>Send Incident</button>
+            </div>
+        </form>
     </div>
 </div>
 
@@ -1478,6 +1527,8 @@
             syncTimer:       '{{ route('driver.sync_timer') }}',
             movementAlert:   '{{ route('driver.movement_alert') }}',
             addRemark:       '{{ route('driver.add_remark') }}',
+            createIncident:  '{{ route('driver.incidents.store') }}',
+            incidentLocation:'{{ route('driver.incidents.location') }}',
             getLogs:         '{{ route('driver.get_logs') }}',
             liveTelematics:  '{{ route('driver.live_telematics') }}',
             syncState:       '{{ route('driver.sync_state') }}',
@@ -1489,6 +1540,159 @@
             trafficIncidents:'{{ route('driver.journey.traffic.incidents') }}'
         }
     };
+
+    let incidentGps = null;
+    let incidentLocationManuallyEdited = false;
+    const incidentLocationInput = document.getElementById('driver-incident-location');
+    incidentLocationInput?.addEventListener('input', () => { incidentLocationManuallyEdited = true; });
+    const incidentType = document.getElementById('driver-incident-type');
+    const incidentDetailLabel = document.getElementById('driver-incident-detail-label');
+    const incidentDetailInput = document.getElementById('driver-incident-detail');
+    const accidentLoadWrap = document.getElementById('driver-accident-load-wrap');
+    const incidentTypePrompts = {
+        vehicle_bogged_down: ['Ground / road condition', 'e.g. soft shoulder, flooded road'],
+        impoundment: ['Reason for impoundment', 'Why was the vehicle impounded?'],
+        vehicle_breakdown: ['Breakdown type', 'e.g. engine, tyre, electrical'],
+        accident: ['Accident details', 'Briefly describe the nature of the accident'],
+        illegal_detention: ['Reason for detention', 'Why is the vehicle being detained?']
+    };
+    incidentType?.addEventListener('change', () => {
+        const [label, placeholder] = incidentTypePrompts[incidentType.value];
+        incidentDetailLabel.textContent = label;
+        incidentDetailInput.placeholder = placeholder;
+        accidentLoadWrap.classList.toggle('d-none', incidentType.value !== 'accident');
+    });
+    function useVehicleLastFix() {
+        const lat = Number(vehicleState.lat);
+        const lng = Number(vehicleState.lng);
+        if (!vehicleState.hasFix || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+            return false;
+        }
+
+        incidentGps = {latitude: lat, longitude: lng, source: 'vehicle'};
+        let fixAge = '';
+        if (vehicleState.fixTime && Number.isFinite(vehicleState.fixTime)) {
+            const reportedAt = new Date(vehicleState.fixTime);
+            fixAge = ` · last fix ${reportedAt.toLocaleString()}`;
+        }
+        document.getElementById('driver-incident-coordinates').textContent = `Vehicle last GPS: ${lat.toFixed(6)}, ${lng.toFixed(6)}${fixAge}`;
+        return true;
+    }
+    function resolveIncidentPlace(gps) {
+        if (!incidentLocationManuallyEdited) {
+            incidentLocationInput.value = `GPS coordinates: ${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)}`;
+        }
+
+        const feedback = document.getElementById('driver-incident-feedback');
+        feedback.className = 'small mt-3 text-muted';
+        feedback.textContent = 'Looking up a place name from the GPS coordinates…';
+
+        fetch(CONFIG.routes.incidentLocation, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CONFIG.csrfToken},
+            body: JSON.stringify({latitude: gps.latitude, longitude: gps.longitude})
+        }).then(response => response.ok ? response.json() : null).then(result => {
+            if (result?.success && result.location && !incidentLocationManuallyEdited) {
+                incidentLocationInput.value = result.location;
+                feedback.className = 'small mt-3 text-success';
+                feedback.textContent = 'Location identified from the GPS coordinates.';
+            } else if (!incidentLocationManuallyEdited) {
+                feedback.className = 'small mt-3 text-warning';
+                feedback.textContent = 'Place name lookup is unavailable. The GPS coordinates will be saved as the location.';
+            }
+        }).catch(() => {
+            if (!incidentLocationManuallyEdited) {
+                feedback.className = 'small mt-3 text-warning';
+                feedback.textContent = 'Place name lookup is unavailable. The GPS coordinates will be saved as the location.';
+            }
+        });
+    }
+    const incidentLocateButton = document.getElementById('driver-incident-locate');
+    incidentLocateButton?.addEventListener('click', () => {
+        const feedback = document.getElementById('driver-incident-feedback');
+        if (!navigator.geolocation) {
+            if (useVehicleLastFix()) {
+                feedback.className = 'small mt-3 text-warning';
+                feedback.textContent = 'Device GPS is unavailable. Using the vehicle’s last reported GPS position.';
+                resolveIncidentPlace(incidentGps);
+            } else {
+                feedback.className = 'small mt-3 text-danger';
+                feedback.textContent = 'Device GPS is unavailable and there is no vehicle GPS fix yet.';
+            }
+            return;
+        }
+        incidentLocateButton.disabled = true;
+        incidentLocateButton.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Locating';
+        navigator.geolocation.getCurrentPosition(position => {
+            incidentGps = {latitude: position.coords.latitude, longitude: position.coords.longitude};
+            document.getElementById('driver-incident-coordinates').textContent = `Device GPS: ${incidentGps.latitude.toFixed(6)}, ${incidentGps.longitude.toFixed(6)}`;
+            feedback.className = 'small mt-3 text-success';
+            feedback.textContent = 'Using this device’s current GPS position.';
+            resolveIncidentPlace(incidentGps);
+            incidentLocateButton.disabled = false;
+            incidentLocateButton.innerHTML = '<i class="ri-map-pin-line me-1"></i>Refresh GPS';
+        }, error => {
+            const usedVehicleFix = useVehicleLastFix();
+            feedback.className = `small mt-3 ${usedVehicleFix ? 'text-warning' : 'text-danger'}`;
+            if (usedVehicleFix) {
+                feedback.textContent = error.code === 1
+                    ? 'Device location permission is unavailable. Using the vehicle’s last reported GPS position.'
+                    : 'Could not get device GPS. Using the vehicle’s last reported GPS position.';
+                resolveIncidentPlace(incidentGps);
+            } else {
+                feedback.textContent = error.code === 1
+                    ? 'Device location permission was denied, and no vehicle GPS fix is available.'
+                    : 'Device GPS failed, and no vehicle GPS fix is available yet.';
+            }
+            incidentLocateButton.disabled = false;
+            incidentLocateButton.innerHTML = '<i class="ri-map-pin-line me-1"></i>Try GPS Again';
+        }, {enableHighAccuracy: true, timeout: 7000, maximumAge: 0});
+    });
+
+    document.getElementById('driver-incident-form')?.addEventListener('submit', async event => {
+        event.preventDefault();
+        const feedback = document.getElementById('driver-incident-feedback');
+        const submit = document.getElementById('driver-incident-submit');
+        if (!incidentGps) {
+            feedback.className = 'small mt-3 text-danger';
+            feedback.textContent = 'Get your GPS location before sending the incident.';
+            return;
+        }
+        submit.disabled = true;
+        feedback.className = 'small mt-3 text-muted';
+        feedback.textContent = 'Sending incident…';
+        try {
+            const response = await fetch(CONFIG.routes.createIncident, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CONFIG.csrfToken},
+                body: JSON.stringify({
+                    type: incidentType.value,
+                    location: document.getElementById('driver-incident-location').value,
+                    latitude: incidentGps.latitude,
+                    longitude: incidentGps.longitude,
+                    detail: incidentDetailInput.value,
+                    authority: document.getElementById('driver-incident-authority').value,
+                    accident_type: document.getElementById('driver-accident-load').value,
+                    description: document.getElementById('driver-incident-description').value
+                })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || Object.values(result.errors || {}).flat()[0] || 'Incident could not be sent.');
+            feedback.className = 'small mt-3 text-success fw-semibold';
+            feedback.textContent = 'Incident sent to the operations team.';
+            refreshLogsList();
+            document.getElementById('driver-incident-form').reset();
+            incidentGps = null;
+            incidentLocationManuallyEdited = false;
+            document.getElementById('driver-incident-coordinates').textContent = 'GPS location not captured';
+            setTimeout(() => bootstrap.Modal.getInstance(document.getElementById('driverIncidentModal'))?.hide(), 1200);
+        } catch (error) {
+            feedback.className = 'small mt-3 text-danger';
+            feedback.textContent = error.message;
+        } finally {
+            submit.disabled = false;
+        }
+    });
 
     let timerState = {
         isRunning:      {{ ($planStatus === 'active' && !$isWaybillCompleted) ? 'true' : 'false' }},
@@ -2981,6 +3185,11 @@
                     return;
                 }
 
+                const escapeLogText = value => {
+                    const node = document.createElement('span');
+                    node.textContent = value ?? '';
+                    return node.innerHTML;
+                };
                 container.innerHTML = data.logs.map(l => {
                     const badgeClass = l.badge_class || l.badge || 'bg-primary';
                     const eventLabel = l.event_label || l.label || 'Duty Log';
@@ -2995,6 +3204,7 @@
                                 <small class="text-primary font-monospace fw-bold" style="font-size: 11px;">${timeString}</small>
                             </div>
                             ${notesText ? `<div class="text-dark small mb-1 fw-medium">${notesText}</div>` : ''}
+                            ${l.location_name ? `<div class="text-muted small mb-1"><i class="ri-map-pin-line text-danger me-1"></i>${escapeLogText(l.location_name)}</div>` : ''}
                             ${l.latitude && l.longitude ? `
                                 <div class="text-muted font-monospace" style="font-size: 10px;">
                                     <i class="ri-map-pin-line text-primary"></i> GPS: ${Number(l.latitude).toFixed(4)}, ${Number(l.longitude).toFixed(4)}

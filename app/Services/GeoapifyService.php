@@ -105,6 +105,39 @@ class GeoapifyService
         }
     }
 
+    /** Resolve GPS coordinates to their nearest readable address or place. */
+    public function reverseGeocode(float $latitude, float $longitude): ?string
+    {
+        if (empty($this->apiKey)) {
+            return null;
+        }
+
+        try {
+            $response = Http::timeout(8)->get('https://api.geoapify.com/v1/geocode/reverse', [
+                'lat' => $latitude,
+                'lon' => $longitude,
+                'format' => 'json',
+                'limit' => 1,
+                'apiKey' => $this->apiKey,
+            ]);
+
+            if (!$response->successful()) {
+                return null;
+            }
+
+            $data = $response->json();
+            $result = $data['results'][0] ?? $data['features'][0]['properties'] ?? null;
+            $formatted = trim((string) ($result['formatted'] ?? ''));
+
+            return $formatted !== '' ? mb_substr($formatted, 0, 255) : null;
+        } catch (\Throwable $exception) {
+            // Do not log the request exception: its URL may contain the API key.
+            Log::warning('Geoapify reverse geocoding failed', ['exception' => $exception::class]);
+
+            return null;
+        }
+    }
+
     /**
      * Calculate route through waypoints via Geoapify Routing API
      * Waypoints format: array of [['lat' => 12.34, 'lng' => 56.78, 'name' => '...'], ...]

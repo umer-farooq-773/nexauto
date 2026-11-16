@@ -60,6 +60,7 @@ class DriverEldLog extends Model
             'end_duty'                  => 'bg-secondary',
             'movement_detected'         => 'bg-info text-dark',
             'overtime_violation'        => 'bg-danger',
+            'incident_reported'         => 'bg-danger',
             'checkpoint_passed'         => 'bg-primary',
             default                     => 'bg-dark',
         };
@@ -77,6 +78,7 @@ class DriverEldLog extends Model
             'overtime_violation' => 'Overtime Violation',
             'checkpoint_passed'  => 'Checkpoint Reached',
             'manual_remark'      => 'Driver Remark',
+            'incident_reported'  => 'Incident Reported',
             default              => ucwords(str_replace('_', ' ', $this->event_type)),
         };
     }

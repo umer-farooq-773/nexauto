@@ -195,6 +195,8 @@ Route::middleware(['auth'])->prefix('driver-panel')->as('driver.')->group(functi
     Route::post('/sync-timer', [\App\Http\Controllers\DriverPortalController::class, 'syncTimer'])->name('sync_timer');
     Route::post('/movement-alert', [\App\Http\Controllers\DriverPortalController::class, 'movementAlert'])->name('movement_alert');
     Route::post('/add-remark', [\App\Http\Controllers\DriverPortalController::class, 'addRemark'])->name('add_remark');
+    Route::post('/incidents', [\App\Http\Controllers\DriverPortalController::class, 'createIncident'])->name('incidents.store');
+    Route::post('/incidents/location', [\App\Http\Controllers\DriverPortalController::class, 'incidentLocation'])->name('incidents.location');
     Route::get('/logs', [\App\Http\Controllers\DriverPortalController::class, 'getLogs'])->name('get_logs');
     Route::get('/live-telematics', [\App\Http\Controllers\DriverPortalController::class, 'liveTelematics'])->name('live_telematics');
     Route::get('/sync-state', [\App\Http\Controllers\DriverPortalController::class, 'syncState'])->name('sync_state');

@@ -10,6 +10,11 @@ use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\Waybill;
 use App\Models\WaybillDriverPlan;
+use App\Models\VehicleBoggedDown;
+use App\Models\Impoundment;
+use App\Models\VehicleBreakdown;
+use App\Models\Accident;
+use App\Models\IllegalDetention;
 use App\Notifications\DriverOvertimeNotification;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -22,6 +27,132 @@ class DriverPortalController extends Controller
     public function __construct()
     {
         $this->middleware('auth');
+    }
+
+    /** Resolve an incident GPS fix to a readable place name for the driver form. */
+    public function incidentLocation(Request $request): JsonResponse
+    {
+        $coordinates = $request->validate([
+            'latitude' => ['required', 'numeric', 'between:-90,90'],
+            'longitude' => ['required', 'numeric', 'between:-180,180'],
+        ]);
+
+        if (!auth()->user()->driverDetail) {
+            return response()->json(['success' => false, 'message' => 'A driver profile is required.'], 403);
+        }
+
+        $location = app(\App\Services\GeoapifyService::class)->reverseGeocode(
+            (float) $coordinates['latitude'],
+            (float) $coordinates['longitude']
+        );
+
+        return response()->json(['success' => $location !== null, 'location' => $location]);
+    }
+
+    /** Create one of the driver's supported vehicle incidents for their active trip. */
+    public function createIncident(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'type' => ['required', 'in:vehicle_bogged_down,impoundment,vehicle_breakdown,accident,illegal_detention'],
+            'location' => ['nullable', 'string', 'max:255'],
+            'latitude' => ['required', 'numeric', 'between:-90,90'],
+            'longitude' => ['required', 'numeric', 'between:-180,180'],
+            'detail' => ['nullable', 'string', 'max:255'],
+            'authority' => ['nullable', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:5000'],
+            'accident_type' => ['nullable', 'in:Loaded,Unloaded'],
+        ]);
+
+        $driver = auth()->user()->driverDetail;
+        if (!$driver) {
+            return response()->json(['message' => 'A driver profile is required to report an incident.'], 403);
+        }
+
+        $waybill = Waybill::with('status')
+            ->whereHas('status', fn ($query) => $query->whereIn('value', Waybill::ACTIVE_STATUS_VALUES))
+            ->where(function ($query) use ($driver) {
+                $query->where('driver_id', $driver->id)
+                    ->orWhereHas('driverPlans', fn ($plan) => $plan->where('driver_id', $driver->id));
+            })
+            ->latest('updated_at')->first();
+
+        if (!$waybill || !$waybill->vehicle_id) {
+            return response()->json(['message' => 'There is no active vehicle assignment for this incident.'], 422);
+        }
+
+        $location = trim((string) ($data['location'] ?? ''));
+        if ($location === '' || str_starts_with($location, 'GPS coordinates:')) {
+            $location = app(\App\Services\GeoapifyService::class)->reverseGeocode(
+                (float) $data['latitude'],
+                (float) $data['longitude']
+            ) ?: sprintf('GPS coordinates: %.6f, %.6f', $data['latitude'], $data['longitude']);
+        }
+
+        $common = ['waybill_id' => $waybill->id, 'vehicle_id' => $waybill->vehicle_id];
+        $today = now()->toDateString();
+        [$model, $attributes, $label, $typeKey, $routeName] = match ($data['type']) {
+            'vehicle_bogged_down' => [VehicleBoggedDown::class, $common + [
+                'bogged_date' => $today, 'stuck_location' => $location,
+                'stuck_location_lat' => $data['latitude'], 'stuck_location_lng' => $data['longitude'],
+                'ground_condition' => $data['detail'] ?? null, 'description' => $data['description'] ?? null,
+                'status' => '0', 'authority' => $data['authority'] ?? 'Driver Portal',
+            ], 'Vehicle Bogged Down', 'vehicle_bogged_down', 'vehicle_bogged_down.show'],
+            'impoundment' => [Impoundment::class, $common + [
+                'impound_date' => $today, 'impound_location' => $location,
+                'impound_location_lat' => $data['latitude'], 'impound_location_lng' => $data['longitude'],
+                'reason' => $data['detail'] ?? null, 'impound_authority' => $data['authority'] ?? null,
+                'remarks' => $data['description'] ?? null, 'status' => '0', 'cost' => 0,
+            ], 'Impoundment', 'impoundment', 'impoundment.show'],
+            'vehicle_breakdown' => [VehicleBreakdown::class, $common + [
+                'breakdown_date' => $today, 'breakdown_location' => $location,
+                'breakdown_location_lat' => $data['latitude'], 'breakdown_location_lng' => $data['longitude'],
+                'breakdown_type' => $data['detail'] ?? null, 'description' => $data['description'] ?? null,
+                'status' => '0', 'authority' => $data['authority'] ?? 'Driver Portal',
+            ], 'Vehicle Breakdown', 'vehicle_breakdown', 'vehicle_breakdown.show'],
+            'accident' => [Accident::class, $common + [
+                'accident_date' => $today, 'accident_location' => $location,
+                'accident_location_lat' => $data['latitude'], 'accident_location_lng' => $data['longitude'],
+                'accident_type' => $data['accident_type'] ?? 'Loaded', 'accident_type_detail' => $data['detail'] ?? null,
+                'accident_nature_detail' => $data['detail'] ?? 'Reported by driver',
+                'description' => $data['description'] ?? null, 'authority' => $data['authority'] ?? 'Driver Portal',
+                'status' => '0', 'driver_status' => 'none', 'motor_mate_status' => 'none',
+                'is_fatality' => 'no', 'is_damage_asset' => 'no', 'is_injury' => 'no',
+            ], 'Accident', 'accident', 'accident.show'],
+            'illegal_detention' => [IllegalDetention::class, $common + [
+                'detention_date' => $today, 'detention_location' => $location,
+                'detention_location_lat' => $data['latitude'], 'detention_location_lng' => $data['longitude'],
+                'reason' => $data['detail'] ?? null, 'detained_by' => $data['authority'] ?? null,
+                'remarks' => $data['description'] ?? null, 'status' => '0', 'cost' => 0,
+                'authority' => $data['authority'] ?? 'Driver Portal',
+            ], 'Illegal Detention', 'illegal_detention', 'illegal_detention.show'],
+        };
+        $incident = $model::create($attributes);
+
+        DriverEldLog::create([
+            'driver_id' => $driver->id,
+            'waybill_id' => $waybill->id,
+            'vehicle_id' => $waybill->vehicle_id,
+            'event_type' => 'incident_reported',
+            'status' => 'reported',
+            'latitude' => $data['latitude'],
+            'longitude' => $data['longitude'],
+            'location_name' => $location,
+            'notes' => $label . ' reported by driver.',
+        ]);
+
+        $waybill->touch();
+        $showUrl = route($routeName, $incident->id);
+        app(\App\Services\IncidentWaybillNotificationService::class)->notifyForIncident(
+            $waybill->load(['vehicle', 'driver.user']),
+            $typeKey,
+            $label,
+            $showUrl
+        );
+
+        return response()->json([
+            'message' => 'Incident reported successfully.',
+            'incident' => ['id' => $incident->id, 'show_url' => $showUrl],
+        ], 201);
     }
 
     private function authorizeDriverAction(DriverDetail $driver): void
@@ -685,6 +816,7 @@ class DriverPortalController extends Controller
                 'status'      => $log->status,
                 'latitude'    => $log->latitude,
                 'longitude'   => $log->longitude,
+                'location_name' => $log->location_name,
                 'speed_kmh'   => $log->speed_kmh,
                 'elapsed'     => $log->elapsed_seconds ? gmdate('H:i:s', $log->elapsed_seconds) : '—',
                 'notes'       => $log->notes,
@@ -1060,6 +1192,7 @@ class DriverPortalController extends Controller
                 'vehicle'     => $log->vehicle ? ($log->vehicle->fleet_no ?? $log->vehicle->truck_no) : null,
                 'latitude'    => $log->latitude,
                 'longitude'   => $log->longitude,
+                'location_name' => $log->location_name,
                 'speed_kmh'   => $log->speed_kmh,
                 'elapsed'     => $log->elapsed_seconds ? gmdate('H:i:s', $log->elapsed_seconds) : null,
                 'planned'     => $log->planned_seconds ? DriverEldLog::formatDuration($log->planned_seconds) : null,

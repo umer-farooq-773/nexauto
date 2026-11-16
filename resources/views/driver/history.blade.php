@@ -747,6 +747,7 @@
                                 <option value="overtime_violation">Overtime Violation</option>
                                 <option value="movement_detected">Movement Alert</option>
                                 <option value="manual_remark">Driver Remark</option>
+                                <option value="incident_reported">Incident Reported</option>
                                 <option value="checkpoint_passed">Checkpoint</option>
                             </select>
                         </div>
@@ -881,6 +882,7 @@
                             </div>
                         </div>
                         ${log.notes ? `<p class="mb-1 text-muted" style="font-size: 12px;">${escapeHtml(log.notes)}</p>` : ''}
+                        ${log.location_name ? `<p class="mb-1 text-muted" style="font-size: 12px;"><i class="ri-map-pin-line me-1 text-danger"></i>${escapeHtml(log.location_name)}</p>` : ''}
                         <div class="d-flex gap-3 flex-wrap" style="font-size: 11px;">
                             ${log.elapsed ? `<span class="text-muted"><i class="ri-timer-line me-1"></i>Elapsed: <strong>${log.elapsed}</strong></span>` : ''}
                             ${log.planned ? `<span class="text-muted"><i class="ri-time-line me-1"></i>Planned: <strong>${log.planned}</strong></span>` : ''}
@@ -918,6 +920,7 @@
             'pause_duty': '#d97706', 'rest': '#d97706',
             'end_duty': '#64748b',
             'overtime_violation': '#dc2626',
+            'incident_reported': '#dc2626',
             'movement_detected': '#0284c7',
             'checkpoint_passed': '#2563eb',
             'manual_remark': '#0f172a',
