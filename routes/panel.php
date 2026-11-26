@@ -38,6 +38,7 @@ use App\Http\Controllers\IncidentMapController;
 use App\Http\Controllers\IncidentTrackingController;
 use App\Http\Controllers\VehicleHistoryController;
 use App\Http\Controllers\WialonSettingsSyncController;
+use App\Http\Controllers\TrackerDeviceController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/logout', [HomeController::class, 'logout'])->name('logout');
@@ -68,6 +69,16 @@ Route::group(
         Route::post('wialon/sync-vehicle-settings', [WialonSettingsSyncController::class, 'push'])
             ->middleware('can:edit_vehicle')
             ->name('wialon.sync_vehicle_settings');
+
+        Route::prefix('tracker-devices')->as('tracker_device.')->controller(TrackerDeviceController::class)
+            ->middleware('can:manage_tracker_devices')->group(function () {
+                Route::get('', 'index')->name('index');
+                Route::post('', 'store')->name('store');
+                Route::put('{trackerDevice}', 'update')->name('update');
+                Route::patch('{trackerDevice}/status', 'updateStatus')->name('status');
+                Route::post('{trackerDevice}/rotate-token', 'rotateToken')->name('rotate_token');
+                Route::delete('{trackerDevice}', 'destroy')->name('destroy');
+            });
 
         Route::prefix('export')->name('export.')->group(function () {
             Route::post('/columns', [ExportCsvController::class, 'getColumns'])->name('csv.columns');
